@@ -6,6 +6,8 @@ import csv
 from pathlib import Path
 import pandas as pd
 from datetime import datetime
+import json
+from fastapi.responses import FileResponse
 
 app= FastAPI(
     title= "SMP Tracker API",
@@ -22,6 +24,12 @@ class DailyCheckIn(BaseModel):
 
 # Location where daily check-ins will be stored
 CSV_FILE = Path("data/checkins.csv")
+
+# Define where generated weekly reports will be stored
+REPORTS_DIR = Path("reports")
+
+# Create the reports folder if it does not already exist
+REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
 # Create the data folder if it doesn't exist
 CSV_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -95,64 +103,143 @@ def get_checkins():
     }  
 
    
-@app.get("/weeklySummary")
-def weekly_summary():
-   
+# Generate the weekly performance report from saved check-ins
+def generate_weekly_report():
+
+    # Check whether the check-in CSV file exists
     if not CSV_FILE.exists():
-        return {
-            "message": "No check-ins available",
-            "data": {}
-        }
+        return None
 
-    df = pd.read_csv(CSV_FILE, keep_default_na=False)
+    try:
+        # Load saved check-ins while preserving empty cells
+        df = pd.read_csv(CSV_FILE, keep_default_na=False)
 
-    # Remove records without timestamps
-    df = df.dropna(subset=[
-    "recorded_at",
-    "sleep_hours",
-    "water_intake",
-    "steps"
-])
+    except pd.errors.EmptyDataError:
+        # Return no report if the CSV has no column headings
+        return None
 
+    # Make sure the required columns are available
+    required_columns = [
+        "recorded_at",
+        "sleep_hours",
+        "water_intake",
+        "steps"
+    ]
+
+    if not all(column in df.columns for column in required_columns):
+        return None
+
+    # Remove records that have missing required information
+    df = df.dropna(subset=required_columns)
+
+    # Remove records that have empty timestamps
     df = df[df["recorded_at"].astype(str).str.strip() != ""]
+
     if df.empty:
-        return {
-            "message": "No dated check-ins available",
-            "data": {}
-        }
+        return None
 
-    # Convert timestamps into datetime values
-    df["recorded_at"] = pd.to_datetime(df["recorded_at"])
+    # Convert recorded timestamps into datetime values
+    df["recorded_at"] = pd.to_datetime(
+        df["recorded_at"],
+        errors="coerce"
+    )
 
-    # Get the current week's records (Monday to Sunday)
+    # Remove records with invalid timestamps
+    df = df.dropna(subset=["recorded_at"])
+
+    if df.empty:
+        return None
+
+    # Convert performance values into numeric data
+    for column in ["sleep_hours", "water_intake", "steps"]:
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+
+    # Remove records with invalid performance values
+    df = df.dropna(subset=["sleep_hours", "water_intake", "steps"])
+
+    if df.empty:
+        return None
+
+    # Calculate the current week's date range (Monday to Sunday)
     today = pd.Timestamp.today().normalize()
     week_start = today - pd.Timedelta(days=today.weekday())
+    week_end = week_start + pd.Timedelta(days=6)
 
+    # Select only records belonging to the current week
     weekly_data = df[
         (df["recorded_at"] >= week_start) &
         (df["recorded_at"] < week_start + pd.Timedelta(days=7))
     ]
 
     if weekly_data.empty:
+        return None
+
+    # Calculate the percentage of check-ins that achieved the step goal
+    goal_achievements = int((weekly_data["steps"] >= 10000).sum())
+
+    goal_percentage = round(
+        (weekly_data["steps"] >= 10000).mean() * 100, 2
+    )
+
+    # Return the completed weekly report as a dictionary
+    return {
+        "week_start": str(week_start.date()),
+        "week_end": str(week_end.date()),
+        "total_checkins": len(weekly_data),
+        "days_with_checkins": weekly_data["recorded_at"].dt.date.nunique(),
+        "average_sleep": round(weekly_data["sleep_hours"].mean(), 2),
+        "average_water_intake": round(weekly_data["water_intake"].mean(), 2),
+        "total_steps": int(weekly_data["steps"].sum()),
+        "average_steps": round(weekly_data["steps"].mean(), 2),
+        "goal_achievements": goal_achievements,
+        "goal_achievement_percentage": goal_percentage
+    }
+
+# Return the weekly performance summary as JSON
+@app.get("/weeklySummary")
+def weekly_summary():
+
+    # Generate the report using the shared helper function
+    report = generate_weekly_report()
+
+    # Handle situations where no weekly report can be generated
+    if report is None:
         return {
-            "message": "No check-ins recorded this week",
+            "message": "No check-ins available for this week's report",
             "data": {}
         }
 
+    # Return the calculated weekly report
     return {
         "message": "Weekly summary generated successfully",
-        "data": {
-            "week_start": str(week_start.date()),
-            "week_end": str((week_start + pd.Timedelta(days=6)).date()),
-            "total_checkins": len(weekly_data),
-            "days_with_checkins": weekly_data["recorded_at"].dt.date.nunique(),
-            "average_sleep": round(weekly_data["sleep_hours"].mean(), 2),
-            "average_water_intake": round(weekly_data["water_intake"].mean(), 2),
-            "total_steps": int(weekly_data["steps"].sum()),
-            "average_steps": round(weekly_data["steps"].mean(), 2),
-            "goal_achievements": int((weekly_data["steps"] >= 10000).sum()),
-            "goal_achievement_percentage": round(
-    (weekly_data["steps"] >= 10000).mean() * 100, 2
-)
-        }
+        "data": report
     }
+
+@app.get("/exportWeeklyReport")
+def export_weekly_report():
+
+    # Generate the report using the shared helper function
+    report = generate_weekly_report()
+
+    # Check whether there is enough data to create a report
+    if report is None:
+        return {
+            "message": "No weekly report available for export"
+        }
+
+    # Define the JSON report filename using the report's week start date
+    report_filename = f"weekly_report_{report['week_start']}.json"
+
+    # Create the complete file path inside the reports folder
+    report_path = REPORTS_DIR / report_filename
+
+    # Write the report dictionary into a formatted JSON file
+    with open(report_path, "w", encoding="utf-8") as file:
+        json.dump(report, file, indent=4)
+
+    # Send the generated JSON file as a download
+    return FileResponse(
+        path=report_path,
+        media_type="application/json",
+        filename=report_filename
+    )
