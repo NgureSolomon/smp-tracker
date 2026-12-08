@@ -10,7 +10,7 @@ from datetime import datetime
 app= FastAPI(
     title= "SMP Tracker API",
     description= "A daily performance tracker for the Self-Made Protocol (SMP) fitness program." \
-    " Logs sleep, water intake, and step count." \
+    " Logs sleep, water intake, and step count." 
     " Predicts goal achievement using a trained Random Forest classifier and generates a coaching message. ",
     version= "1.0.0",
 )
@@ -36,21 +36,17 @@ def home():
 @app.post("/DailyCheckIn")
 def create_checkin(checkin: DailyCheckIn):
 
-    # Get the current date and time
     recorded_at = datetime.now().isoformat(timespec="seconds")
 
-    # Check whether the CSV file exists
-    file_exists = CSV_FILE.exists()
+    file_exists = CSV_FILE.exists() and CSV_FILE.stat().st_size > 0
 
-    # Add the date column to an existing CSV if necessary
     if file_exists:
-        df = pd.read_csv(CSV_FILE)
+        df = pd.read_csv(CSV_FILE, keep_default_na=False)
 
         if "recorded_at" not in df.columns:
             df["recorded_at"] = ""
             df.to_csv(CSV_FILE, index=False)
 
-    # Open the CSV file in append mode
     with open(CSV_FILE, mode="a", newline="") as file:
 
         writer = csv.DictWriter(
@@ -63,11 +59,9 @@ def create_checkin(checkin: DailyCheckIn):
             ]
         )
 
-        # Write headings for a new file
         if not file_exists:
             writer.writeheader()
 
-        # Save the check-in with its timestamp
         data = checkin.model_dump()
         data["recorded_at"] = recorded_at
 
@@ -85,11 +79,22 @@ def get_checkins():
             "message": "No check-ins found",
             "data": []
         }
-    df = pd.read_csv(CSV_FILE, keep_default_na=False)
-    return{
-             "total_checkins": len(df),
-            "data": df.to_dict()
-    }
+   
+    try:
+        df = pd.read_csv(CSV_FILE, keep_default_na=False)
+
+    except pd.errors.EmptyDataError:
+        return {
+            "message": "No check-ins found",
+            "data": []
+        }
+
+    return {
+        "total_checkins": len(df),
+        "data": df.to_dict(orient="records")
+    }  
+
+   
 @app.get("/weeklySummary")
 def weekly_summary():
    
