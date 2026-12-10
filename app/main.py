@@ -8,6 +8,7 @@ import pandas as pd
 from datetime import datetime
 import json
 from fastapi.responses import FileResponse
+from app.coach import generate_coaching
 
 app= FastAPI(
     title= "SMP Tracker API",
@@ -195,7 +196,6 @@ def generate_weekly_report():
         "goal_achievement_percentage": goal_percentage
     }
 
-# Return the weekly performance summary as JSON
 @app.get("/weeklySummary")
 def weekly_summary():
 
@@ -243,3 +243,15 @@ def export_weekly_report():
         media_type="application/json",
         filename=report_filename
     )
+
+@app.post("/coaching")
+def get_coaching(checkin: DailyCheckIn):
+    coaching= generate_coaching(
+        sleep_hours= checkin.sleep_hours,
+        water_intake= checkin.water_intake,
+        steps= checkin.steps
+    )
+    return {
+        "message": "Coaching feedback generated successfully",
+        "data": coaching
+    }
