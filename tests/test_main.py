@@ -1,9 +1,6 @@
 # Import pytest to manage test fixtures
 import pytest
 
-import pytest
-
-
 # Import TestClient to test FastAPI endpoints without running a server
 from fastapi.testclient import TestClient
 
