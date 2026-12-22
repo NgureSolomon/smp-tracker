@@ -12,3 +12,4 @@ data/checkins.csv
 .env
 # Generated weekly reports
 reports/
+.env
